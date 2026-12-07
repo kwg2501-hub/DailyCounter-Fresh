@@ -1,4 +1,4 @@
-name: Build APK
+name: Build and Test APK
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
@@ -22,18 +22,62 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build Release APK
+        run: gradle assembleRelease --stacktrace
+
+      - name: Sign Release APK
+        run: |
+          keytool -genkeypair \
+            -keystore "$RUNNER_TEMP/counter.p12" \
+            -storetype PKCS12 \
+            -alias counter \
+            -storepass counter12345 \
+            -keypass counter12345 \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Daily Counter"
+
+          TOOL="$ANDROID_HOME/build-tools/35.0.0"
+
+          "$TOOL/zipalign" -f 4 \
+            app/build/outputs/apk/release/app-release-unsigned.apk \
+            aligned.apk
+
+          "$TOOL/apksigner" sign \
+            --ks "$RUNNER_TEMP/counter.p12" \
+            --ks-key-alias counter \
+            --ks-pass pass:counter12345 \
+            --key-pass pass:counter12345 \
+            --out DailyCounter.apk aligned.apk
 
       - name: Verify APK
         run: |
-          APK=app/build/outputs/apk/debug/app-debug.apk
           TOOL="$ANDROID_HOME/build-tools/35.0.0"
-          "$TOOL/apksigner" verify --verbose --print-certs "$APK"
-          "$TOOL/aapt" dump badging "$APK"
+          "$TOOL/apksigner" verify --verbose --print-certs DailyCounter.apk
+          "$TOOL/aapt" dump badging DailyCounter.apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Test Android Installation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install DailyCounter.apk
+            adb shell am start -W -n com.dailycounter.fresh/.MainActivity
+            sleep 3
+            adb shell pidof com.dailycounter.fresh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: DailyCounter-Fresh-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: DailyCounter-Verified-APK
+          path: DailyCounter.apk
           if-no-files-found: error
